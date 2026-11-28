@@ -1,0 +1,10 @@
+x64/
+.vs/
+*.vcxproj.user
+*.ilk
+*.pdb
+*.idb
+*.obj
+*.tlog
+*.lastbuildstate
+*.log

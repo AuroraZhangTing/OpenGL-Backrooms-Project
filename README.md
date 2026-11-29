@@ -1,532 +1,183 @@
-# 第三课 Agent 学习汇报
+# 第一人称「后室」场景
 
-**从两版本地文档 Agent，理解通用 Agent、故障恢复与评估**
+—— 计算机图形图像处理上机作业 · 项目说明文档 ——
 
-一句话概括这一课：**同一个本地文档 Agent 做了两版，文档里的那版先跑通记忆和重试，改造版再补上安全边界、日志和工程细节。**
+姓名：张庭　　学号：2024003598　　日期：2026年11月28日
 
-这两版回答三个问题：模型能不能自己选工具；出错后能不能自己纠正；怎样判断它真的做对了。书中第 5 章讲如何把 Agent 做成工程系统，第 6 章讲如何评估，第 2 章讲这套设计思想从何而来。
+## 一、  项目概述
 
-## 一、两版代码
+本项目使用 C++ 调用 OpenGL 3.3 Core，配合 GLFW、GLAD 与 GLM 手写了一个第一人称的低恐后室（Backrooms）场景。场景不加载任何外部模型、图片、贴图或音频：墙体、地面、天花板、灯具以及场景中的生物全部由代码生成的顶点数据拼成，墙纸、地毯、吸音板的纹理全部在片元着色器里用周期函数、值噪声、哈希随机和条纹网格实时算出；六个着色器文件（三对）在运行时从磁盘读取并现场编译。
 
-### 1. 文档版：记忆加错误重试
+作业要求在“能跑、能走、有雾、有灯、有小地图”之外，还要求自行加入低恐元素。本项目的取舍是：不做血腥、不做跳脸、不做全屏强闪，而是用“不干净的黄、不可靠的灯、截断视野的雾，以及一件出现在不该出现的地方的卡通吉祥物”来制造持续的低强度不安。下文第四节逐项说明每一种氛围设计与它的设计意图。
 
-这一版来自课堂文档 `AGENT学习第3次.md` 的“任务 1”，对应 `01_document_agent.py`。它提供两个工具，`list_dir` 列目录里的 md 和 txt，`read_file` 读文本前 300 个字符；工具注册表 `TOOL_REGISTRY` 记录函数和用途说明；模型被要求只输出 JSON，`thought` 写思考，`action` 写工具名和参数，任务完成时 `name` 写 `finish`。
+程序每次启动都会用随机种子重新生成迷宫，因此布局、坡地、灯位与坏灯分布都不相同；控制台会打印本次的种子、通道数、灯数与黄色生物坐标，便于复现与记录。
 
-它的两个核心能力是记忆和重试。`self.memory` 保存每一轮的思考、行动和观察，每次构造提示词都带上历史；`parse_llm_output` 解析失败返回 `None`，`run` 最多重试三次；工具内部捕获异常，返回带 `【错误】`、`【工具异常】` 的字符串，再作为观察交给模型，模型可以据此换一个文件名或换一种做法。
+## 二、  运行方式与文件构成
 
-这一版的直白之处也很明显。每一步通过 `return self.run(user_query)` 递归进入下一轮，没有独立的最大步数；重试和递归混在同一个循环里；工具表只有用途说明，不校验参数名；JSON 解析只剥掉代码块外壳，不检查结构；`self.memory` 不主动清空，所以两次 `run` 调用会共享记忆，文档的测试也正是“先列出目录，再读取其中第一个文件”。另外，任何路径都能读，没有安全边界；也没有日志，出错只能靠 print。
+### 2.1　运行环境
 
-## 文档版关键片段
+- · 编译环境：Visual Studio 2022（x64），OpenGL 3.3 Core Profile。
 
-```python
-def run(self, user_query: str):
-    for retry_round in range(MAX_RETRY):
-        prompt = self.build_prompt(user_query)
-        llm_raw = call_ollama(prompt)
-        parsed = parse_llm_output(llm_raw)
+- · 第三方库：GLFW 3.x（静态库 glfw3.lib）、GLAD（glad.c）、GLM（头文件库）。
 
-        if parsed is None:
-            print(f">>> LLM输出格式错误，重试 {retry_round+1}/{MAX_RETRY}")
-            continue
+- · 运行要求：所有 .vert / .frag 文件必须与可执行文件在同一工作目录，程序启动时从磁盘读取。
 
-        # ... 执行工具、写入 memory ...
+- · 操作：WASD 移动，Shift 加速，鼠标转视角，滚轮变焦，F12 保存截图（backrooms_XX.bmp），Esc 退出。
 
-        return self.run(user_query)   # 递归进入下一步
-```
+### 2.2　文件构成
 
-### 2. 改造版：把“能用”做成“敢用”
+| 文件                        | 作用                                                         |
+| --------------------------- | ------------------------------------------------------------ |
+| main.cpp                    | 场景生成、几何构建、碰撞、灯光、小地图、VHS 后期的主程序     |
+| Camera.h                    | 第一人称相机（课程提供，未修改）                             |
+| Shader.h                    | 着色器加载与 uniform 封装（课程提供，未修改）                |
+| vertex.vert / fragment.frag | 场景着色器：世界坐标、法线、材质标记；程序化纹理与点光源光照 |
+| minimap.vert / minimap.frag | 小地图着色器：二维正交投影 + 纯色填充                        |
+| vhs.vert / vhs.frag         | VHS 后期：全屏 quad 采样离屏纹理，做色差、扫描线、颗粒、暗角 |
 
-改造版就是 `02_optimized_agent.py`。它首先改掉了递归：`run` 变成 `for step in range(MAX_STEPS)` 的循环，每一步内部再做最多三次 JSON 重试，失败原因写进 `feedback` 带进下一次提示词。解析从“剥壳后尽量解析”升级为严格验收，顶层必须恰好是 `thought` 和 `action`，类型也必须正确；工具调用前同时校验参数名和参数类型。
+## 三、  场景构成与技术要点
 
-记忆改成任务内使用：每个任务开头清空，只保留最近 10 条，防止长任务把提示词撑爆。这里的取舍和文档版不同——文档版靠不清空记忆实现“两轮对话记忆”，改造版放弃了跨任务记忆，换来任务之间互不干扰。
+### 3.1　随机迷宫布局
 
-安全上新增 `safe_path`，路径必须落在项目目录内，同时把“当前目录”“当前路径”归一化成 `.`。这个改动有真实依据：`agent.log` 记录过模型把 `folder_path` 传成“当前目录”，工具返回“目录不存在”；加了兼容后，“列出当前目录下的文件”才稳定通过。
+布局用递归回溯（DFS）在 17×17 的网格上生成“完美迷宫”：任意两格之间恰有一条通路，因此空间必然连通，走廊数量多、转角多、天然带有分支与死路。生成后再随机打通约 9% 的剩余内墙形成环路，避免迷宫过于“一笔画”；另外挖出 3 个 2×2 的开阔房间，让空间节奏在窄走廊与大厅之间切换。单格边长 3.6 m，墙厚 0.18 m，层高 3.6 m，整图约 61 m 见方、三百余条通道、约一万两千个三角形。
 
-可观测性上，每一步写入 `agent.log`；工具新增 `count_lines`，从两个变三个。文档末尾的三个可选改造点——限制记忆长度、增加日志输出、新增统计文件行数的工具——在这一版里全部落地；`safe_path` 和类型校验则是文档之外新增的。程序最后跑三个任务：列出当前目录的文件、读取学习笔记、统计行数。
+### 3.2　起伏地形
 
-## 改造版 Agent 完整代码
+地面高度由解析函数叠加三层正弦/余弦得到，并加入每次启动随机的相位；同一函数在 CPU 与片元着色器里各实现一份，保证碰撞、相机高度与画面完全一致。幅值控制在 ±0.84 m 以内，因此必然同时存在上坡、下坡和近乎平地的区域；相机每帧把视点吸附到“地面高度 + 1.62 m”，既不使用重力也不会掉出地面或顶穿天花板。
 
-```python
-import requests
-import json
-import logging
-from pathlib import Path
+### 3.3　程序化材质
 
-# ================= 配置 =================
+- · 墙面：竖条纹 + 幅面接缝 + 交替色块 + 大尺度污渍 + 顺墙流下的霉斑 + 距地 0.9 m 的深色踢脚线与顶部压条。
 
-OLLAMA_URL = "http://localhost:11434/api/generate"
-MODEL_NAME = "qwen2.5:7b"
+- · 地毯：绒面颗粒噪声、每 3.6 m 一道拼缝、深色潮湿斑块、旧污渍；低洼处再压暗一些。
 
-MAX_RETRY = 3
-MAX_STEPS = 10
-MAX_MEMORY = 10
-MAX_FILE_CHARS = 300
+- · 天花板：600 mm 吸音板网格、板面颗粒、水渍与老漏点造成的深色块。
 
-BASE_DIR = Path.cwd().resolve()
+- · 区域色偏：用低频噪声对整片区域做轻微色偏，使不同区域的墙面偏绿或偏暖，避免“全图一个颜色”。
 
+### 3.4　灯光与雾
 
-# ================= 日志 =================
+场景中有 19 处灯位（18 盏按最小间距铺开，再加生物头顶一盏；其中约 16% 是坏灯，只留黑色灯管不发光），每盏灯对应一个点光源，按“窗口化衰减”计算照度：9.5 m 之外迅速衰减到零，因此走廊里会形成一块块光池与成段的黑暗，而不是均匀发亮。雾采用指数平方雾，20 m 外基本吃掉细节，30 m 外只剩一片暗褐色。最后统一做色调映射、gamma 与轻微暗角。
 
-logging.basicConfig(
-    filename="agent.log",
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
-    encoding="utf-8"
-)
+### 3.5　HUD 与 VHS 后期
 
+窗口标题栏每 0.25 s 刷新一次 FPS 与相机坐标；右上角用正交投影绘制俯视小地图，包含墙线、灯位和玩家朝向箭头。场景先渲染到离屏帧缓冲，再由全屏 quad 做一遍 VHS 后期（色差、扫描线、颗粒、缓慢下移的跟踪带、极细的磁带划痕、暗角与褪色），最后才画小地图，保证 HUD 清晰不受滤镜影响。
 
-# ================= 安全路径 =================
+## 四、  低恐氛围设计
 
-def safe_path(path):
+下面每一项都说明“怎么做的”和“为什么这么做”。整体思路是：所有元素都保持克制，不使用突然的强刺激，而是让玩家在“说不上哪里不对”的状态里持续紧绷。
 
-    # 模型有时会把“当前目录”当成路径字面量传进来
-    if path in ("", ".", "./", "当前目录", "当前路径"):
-        path = "."
+### 1. 病态黄的整体基调
 
-    path = path.replace("当前目录/", "").replace("当前路径/", "")
+做法：墙面基色取低饱和的病态黄（约 RGB 0.62/0.53/0.26），再叠加污渍、霉斑与区域色偏；灯光也是偏黄的暖白。
 
-    target = (BASE_DIR / path).resolve()
+设计意图：黄色是后室最经典的视觉符号：它既像旧墙纸，又像发黄的照明与旧录像，天然带“时间已经过去很久”的暗示。低饱和让画面始终有点脏，看久了会累——这种轻微的不适正是低恐需要的。
 
-    if not target.is_relative_to(BASE_DIR):
-        raise ValueError("禁止访问项目目录以外的文件")
+### 2. 无限重复的尺度
 
-    return target
+做法：壁纸竖条纹周期 0.57 m、幅面接缝 1.1 m、地毯拼缝 3.6 m、天花板 0.6 m 网格，全部与 3.6 m 的格子对齐。
 
+设计意图：近处有明确的尺度参照，远处又不断重复同样的图案，会让人产生“这地方没有尽头”的错觉。重复的接缝也方便玩家在迷宫里判断自己是不是绕回了原地。
 
-# ================= 工具 =================
+### 3. 潮湿、霉变与滴水痕
 
-def list_dir(folder_path):
+做法：墙面上叠加两层低频噪声：一层做大面积水渍，一层横向压缩、纵向拉长成“流下来的霉斑”，再加一层细密竖向滴痕；地毯上有深色潮湿块；天花板上是吸音板的水渍与漏点。
 
-    try:
-        folder = safe_path(folder_path)
+设计意图：没有任何血腥或尸体，只用“水”和“霉”暗示这里长期无人维护、可能漏过水、可能有别的东西待过。脏是安全的恐怖：它不刺激，但会让人不愿意靠墙走。
 
-        if not folder.exists():
-            return "【错误】目录不存在"
+### 4. 头顶的不安全感
 
-        if not folder.is_dir():
-            return "【错误】不是目录"
+做法：天花板做成带接缝与污渍的吸音板，灯管直接嵌在板下，个别灯位是黑的；相机视线水平时，天花板始终占据画面上方。
 
-        files = [
-            f.name for f in folder.iterdir()
-            if f.is_file()
-            and f.suffix.lower() in (".txt", ".md")
-        ]
+设计意图：天花板是后室里最容易被忽略、又最容易出问题的方向。让板缝和污渍清晰可见，玩家抬头时会意识到“上面也有空间”，而黑暗的灯位则暗示这条走廊并不是一直有人维护。
 
-        return f"目录文件：{files}"
+### 5. 不可靠的荧光灯
 
-    except Exception as e:
-        return f"【工具异常】{e}"
+做法：每盏灯有一个随机相位与速度的缓慢正弦呼吸（0.90～1.00），再叠加一个周期约 17 s 的平滑压暗；约 16% 的灯是坏灯，只有黑色灯管。
 
+设计意图：闪烁是最经典的低恐手段，但“频闪”会变成强刺激甚至违规。这里刻意把频率压到很慢、幅度压到很小，玩家不会觉得在闪光，只会隐约觉得“灯好像不太对”。坏灯则负责制造没有理由的黑暗段落。
 
-def read_file(file_path):
+### 6. 截断视野的雾
 
-    try:
-        path = safe_path(file_path)
+做法：指数平方雾，密度 0.055；雾色是接近黑的暗褐色，与清屏色一致，因此走廊尽头会自然“化掉”。
 
-        if not path.exists():
-            return "【错误】文件不存在"
+设计意图：看得见尽头就没有恐惧。雾把可见距离压到 20 m 左右，玩家永远不知道下一个转角后面是什么；同时它也是性能与氛围的双重优化——远处不必画得清楚。
 
-        if not path.is_file():
-            return "【错误】不是普通文件"
+### 7. 不该出现的黄色生物
 
-        if path.suffix.lower() not in (".txt", ".md"):
-            return "【错误】只允许读取txt和md文件"
+做法：用椭球、胶囊与球体在代码里拼出一只圆润的黄色生物（约 1.8 m 高，浅色肚皮、橄榄色手脚、绿色发光虹膜、一条细嘴线），固定站在出生点正前方那一格的尽头，面朝玩家，头顶单独给它一盏亮着的灯，并带 0.76 m 见方的碰撞盒。
 
-        with path.open("r", encoding="utf-8") as f:
-            content = f.read(MAX_FILE_CHARS + 1)
+设计意图：这是全篇唯一的“角色”。它完全静止、造型卡通、甚至有点可爱，但它出现在一条本不该有人的走廊里，还直视着你——这种“熟悉的东西出现在错误的位置”比任何怪物都更让人不适（uncanny）。给它单独的灯是为了让它一定看得见：恐怖来自“看见了”，而不是“没看清”。同时它不动、不追、不发声，确保不越过“强恐”的界线。
 
-        return content[:MAX_FILE_CHARS]
+### 8. 身体的在场感
 
-    except Exception as e:
-        return f"【工具异常】{e}"
+做法：行走时按移动速度叠加一个很小的正弦头部起伏（约 ±2.6 cm），静止时归零。
 
+设计意图：第一人称最怕“像摄像机在滑行”。一点点起伏会让玩家意识到自己有一具身体，也让静止时的“完全不动”变得更明显——停下的时候，整个空间会突然安静下来。
 
-def count_lines(file_path):
+### 9. 录像带叙事框架
 
-    try:
-        path = safe_path(file_path)
+做法：离屏渲染后做 VHS 后期：径向色差、逐行扫描线、胶片颗粒、缓慢下移的跟踪带、极细且稀少的磁带划痕、暗角，最后整体降饱和、抬黑位、偏暖。
 
-        if not path.exists() or not path.is_file():
-            return "【错误】文件不存在"
+设计意图：VHS 把画面包装成“某个人留下来的录像”，等于替玩家预设了一个叙事：这不是游戏，是证据。同时颗粒与扫描线会削弱画面的“数字感”，让场景显得更旧、更不可信。划痕刻意做得极细极少，避免变成全屏闪白。
 
-        if path.suffix.lower() not in (".txt", ".md"):
-            return "【错误】只允许统计txt和md文件"
+### 10. 空间节奏与迷路焦虑
 
-        with path.open("r", encoding="utf-8") as f:
-            count = sum(1 for _ in f)
+做法：窄走廊与 2×2 开阔房间交替出现，额外打通的内墙形成环路，死路随机分布；出生点固定朝东开洞。
 
-        return f"文件共 {count} 行"
+设计意图：全程窄走廊会让人麻木，全程大厅又没有压迫感。宽窄交替能让玩家在“松一口气”和“重新紧张”之间反复；环路让玩家以为自己记住了路，死路则不断否定这种自信。
 
-    except Exception as e:
-        return f"【工具异常】{e}"
+## 五、  场景截图
 
+以下 6 张截图取自同一次运行，覆盖出生点、长走廊、岔路口、双灯走廊、无灯角落与死路小间六种不同的区域与光照条件。画面中的横向细纹、颗粒与暗角来自 VHS 后期；右上角为俯视小地图，红色箭头是玩家朝向。
 
-# ================= 工具注册表 =================
+![](后室场景_项目说明文档_assets/image1.png)
 
-TOOL_REGISTRY = {
+图 1　出生点：走廊尽头的黄色生物。顶部灯管直射，是全场最亮的一档光照；生物面朝玩家、绿眼发光。
 
-    "list_dir": {
-        "func": list_dir,
-        "desc": "列出目录下的md和txt文件",
-        "args": {"folder_path": str}
-    },
+![](后室场景_项目说明文档_assets/image2.png)
 
-    "read_file": {
-        "func": read_file,
-        "desc": "读取文本文件前300个字符",
-        "args": {"file_path": str}
-    },
+图 2　长走廊：整段只有远处一盏灯，雾把尽头完全吃掉，只能看到脚下几米的地毯。
 
-    "count_lines": {
-        "func": count_lines,
-        "desc": "统计文本文件行数",
-        "args": {"file_path": str}
-    }
-}
+![](后室场景_项目说明文档_assets/image3.png)
 
+图 3　岔路口：近处灯管很亮，右侧通道完全陷入黑暗，明暗对比最大，可见“光池—暗带”结构。
 
-# ================= 模型调用 =================
+![](后室场景_项目说明文档_assets/image4.png)
 
-def call_ollama(prompt):
+图 4　双灯走廊：两盏灯各自形成一片亮区，中间夹着一段暗带；吸音板与墙面接缝在斜射光下最清楚。
 
-    response = requests.post(
-        OLLAMA_URL,
-        json={
-            "model": MODEL_NAME,
-            "prompt": prompt,
-            "stream": False,
-            "options": {"temperature": 0.2}
-        },
-        timeout=120
-    )
+![](后室场景_项目说明文档_assets/image5.png)
 
-    response.raise_for_status()
+图 5　无灯角落：附近没有可用灯管，只剩极弱环境光与雾，画面接近全黑，是全程最压抑的一段。
 
-    return response.json()["response"]
+![](后室场景_项目说明文档_assets/image6.png)
 
+图 6　死路小间：单灯直射、光照均匀，VHS 的扫描线与颗粒在这一张里最明显。
 
-# ================= JSON解析 =================
+## 六、  已知限制与可改进方向
 
-def close_unclosed_braces(text):
-    # 模型输出较长时偶尔会漏掉结尾的}，按括号配对情况补齐
-    depth = 0
-    in_string = False
-    escaped = False
+- · 抗锯齿：场景先渲染到单采样离屏纹理，窗口的 MSAA 对 FBO 不生效；如需抗锯齿，可改为多重采样 FBO + blit 解析。
 
-    for ch in text:
-        if in_string:
-            if escaped:
-                escaped = False
-            elif ch == "\\":
-                escaped = True
-            elif ch == '"':
-                in_string = False
-        else:
-            if ch == '"':
-                in_string = True
-            elif ch == "{":
-                depth += 1
-            elif ch == "}":
-                depth -= 1
+- · 光源数量：点光源以 uniform 数组上传，上限 24 盏；当前 19 盏，若继续增加需要分批渲染或改用聚簇光照。
 
-    return text + "}" * max(depth, 0)
+- · 生物：黄色生物完全静止；如需更强压迫感，可加“玩家靠近时缓慢转头”，但仍应避免瞬移与贴脸。
 
+- · 音频：场景没有音频（作业禁止外部音频文件），氛围完全依赖视觉。
 
-def parse_llm_output(raw):
+## 七、  与上机要求的对照
 
-    text = raw.strip()
-
-    if text.startswith("```"):
-        lines = text.splitlines()
-        lines = lines[1:]
-
-        if lines and lines[-1].strip() == "```":
-            lines = lines[:-1]
-
-        text = "\n".join(lines)
-
-    try:
-        # strict=False 允许字符串内出现换行等控制字符
-        data = json.loads(close_unclosed_braces(text), strict=False)
-
-        if not isinstance(data, dict):
-            return None
-
-        if set(data.keys()) != {"thought", "action"}:
-            return None
-
-        if not isinstance(data["thought"], str):
-            return None
-
-        action = data["action"]
-
-        if not isinstance(action, dict):
-            return None
-
-        if set(action.keys()) != {"name", "args"}:
-            return None
-
-        if not isinstance(action["name"], str):
-            return None
-
-        if not isinstance(action["args"], dict):
-            return None
-
-        return data
-
-    except (json.JSONDecodeError, TypeError):
-        return None
-
-
-# ================= Agent =================
-
-class DocumentAgent:
-
-    def __init__(self):
-        self.memory = []
-
-    # 短期记忆
-    def save_memory(self, thought, action, observation):
-
-        self.memory.append({
-            "thought": thought,
-            "action": action,
-            "observation": observation
-        })
-
-        self.memory = self.memory[-MAX_MEMORY:]
-
-    # 构造提示词
-    def build_prompt(self, query, feedback=""):
-
-        tools_doc = "\n".join(
-            f'{name}({", ".join(sorted(info["args"]))}) - {info["desc"]}'
-            for name, info in TOOL_REGISTRY.items()
-        )
-
-        return f"""
-你是一个专业的本地文档Agent。
-
-可用工具（调用时args的参数名必须与下面完全一致）：
-{tools_doc}
-
-必须只输出合法JSON。
-
-格式：
-{{
- "thought":"思考内容",
- "action":{{
-   "name":"工具名称",
-   "args":{{}}
- }}
-}}
-
-如果任务完成：
-{{
- "thought":"任务完成",
- "action":{{
-   "name":"finish",
-   "args":{{"result":"不超过50字的最终答复"}}
- }}
-}}
-
-规则：
-1. 调用工具时，args的参数名必须与上面工具定义完全一致，不要改名或增加参数。
-2. 如果历史记录中最后一个observation是工具成功返回的结果，且已经满足任务需要，
-   必须立即使用finish结束，禁止重复调用同一个工具。
-3. finish的result不能为空，必须是给用户的最终答复，不超过50字：列表任务直接列出文件名；
-   读取任务用一两句话概括文件内容，不要整段复制，也不要说"内容见历史记录"。
-
-历史记忆：
-{json.dumps(self.memory, ensure_ascii=False)}
-
-错误反馈：
-{feedback}
-
-用户任务：
-{query}
-"""
-
-    # 工具执行和参数校验
-    def execute_tool(self, action):
-
-        name = action["name"]
-        args = action["args"]
-
-        if name not in TOOL_REGISTRY:
-            return f"【错误】工具不存在：{name}"
-
-        tool = TOOL_REGISTRY[name]
-
-        if set(args.keys()) != set(tool["args"].keys()):
-            return "【错误】工具参数名称不匹配"
-
-        for key, expected_type in tool["args"].items():
-
-            if not isinstance(args[key], expected_type):
-                return f"【错误】参数类型不正确：{key}"
-
-        try:
-            return tool["func"](**args)
-
-        except Exception as e:
-            return f"【工具异常】{e}"
-
-    # 主执行流程
-    def run(self, query):
-
-        self.memory = []
-        feedback = ""
-
-        for step in range(MAX_STEPS):
-
-            data = None
-
-            # JSON自动重试
-            for retry in range(MAX_RETRY):
-
-                prompt = self.build_prompt(query, feedback)
-
-                try:
-                    raw = call_ollama(prompt)
-                except Exception as e:
-                    print("模型调用失败：", e)
-                    logging.exception("模型调用失败")
-                    return
-
-                data = parse_llm_output(raw)
-
-                if data is not None:
-                    break
-
-                feedback = (
-                    "JSON格式错误，请重新输出合法JSON：result不要超过50字，"
-                    "并确保JSON有完整的结尾括号。"
-                )
-
-                logging.warning("JSON解析失败")
-
-            if data is None:
-                print("达到最大JSON重试次数")
-                return
-
-            thought = data["thought"]
-            action = data["action"]
-
-            print(f"\n第 {step + 1} 步")
-            print("Thought:", thought)
-            print("Action:", action)
-
-            # 完成任务
-            if action["name"] == "finish":
-
-                result = action["args"].get("result", "")
-
-                if isinstance(result, dict):
-                    result = result.get("result", "")
-
-                if not result and self.memory:
-                    result = self.memory[-1].get("observation", "")
-
-                self.save_memory(
-                    thought,
-                    action,
-                    result
-                )
-
-                print("任务完成：", result)
-                return
-
-            # 执行工具
-            observation = self.execute_tool(action)
-
-            print("Observation:", observation)
-
-            # 保存记忆
-            self.save_memory(
-                thought,
-                action,
-                observation
-            )
-
-            # 写入日志
-            logging.info(
-                "Step=%s Thought=%s Action=%s Observation=%s",
-                step + 1,
-                thought,
-                action,
-                observation
-            )
-
-            if "【错误】" in observation or "【工具异常】" in observation:
-                feedback = observation
-            else:
-                feedback = ""
-
-        print("达到最大执行步数，任务停止")
-
-
-# ================= 运行入口 =================
-
-if __name__ == "__main__":
-
-    agent = DocumentAgent()
-
-    agent.run("列出当前目录下所有md和txt文件")
-
-    agent.run("读取notes目录中的学习笔记.md")
-
-    agent.run("统计notes目录中学习笔记.md的行数")
-```
-
-### 3. 两版与书籍知识的联系
-
-两版对应书中的两个层次。文档版对应最基础的 Agent 循环、工具注册，以及故障恢复的雏形：重试、结构化反馈、错误即观察。改造版对应安全与可观测性：`safe_path` 是最小权限和“约束优先于指导”，`agent.log` 是最小的执行追踪，滑动窗口则是上下文压缩最朴素的版本。
-
-两版合起来，就是一个微型 Harness：上下文、工具、约束、验证和纠正都各有一点雏形。还没做的部分也很清楚：没有写文件、编辑文件和执行代码的工具，所以离第 5 章说的 Coding Agent 还有距离；也没有评估集，判断好坏仍然停留在“看输出像不像”的阶段。
-
-## 二、书籍学习总结：从“写代码”到“评估 Agent”
-
-### 1. 通用 Agent 的核心是 Coding Agent 加文件系统
-
-第 5 章判断：以开放任务为目标的通用 Agent，核心是 Coding Agent 加文件系统。因为 PPT、Word、PDF、图表、网页、视频底层都是代码，生成代码比模拟鼠标操作更省时、更便宜、更稳定；客服这类封闭任务的架构核心是业务流程，但会写代码仍是底线能力。一个基础 Coding Agent 只需七件工具：代码解释器、终端、读/写/编辑文件、按文件名搜索的 Glob、按内容搜索的 Grep。工具不在多，在组合。文件系统也不只是硬盘，而是记忆和知识中枢：OpenClaw 用 `MEMORY.md`、按日期的 Markdown、`SOUL.md` 存事实、日志和身份，选 Markdown 是因为人可读可改、保留时间顺序、能用 Git 回滚。
-
-### 2. 安全：致命三要素与信任边界
-
-书里引用“致命三要素”：能访问私有数据、暴露于不可信内容、有对外通信能力，三条齐备就构成攻击闭环；作者补充持久记忆是放大器，恶意指令可跨会话潜伏。防御包括沙盒默认断网、源码只读、凭证不挂载、资源限额，命令要做语义解析而不是关键字黑名单，以及把忠诚对象钉死——主人指令优先，外部内容只当数据。最终原则是：当 AI 写的代码也不可信时，可靠约束要放在人类审查过的 schema 和数据层，而不是生成的代码里。
-
-### 3. 工作流程与 Harness 工程
-
-推荐流程是项目文档化、需求澄清、写设计文档、编码测试、审查交付；现实中多为反应式迭代，简单任务跳过设计文档。`CLAUDE.md`、`AGENTS.md` 这类项目指令文件是项目级系统提示，约定构建命令、风格和禁区。Harness 解释了 Coding Agent 为什么成熟：不是模型强，而是测试、Lint、类型检查、Git 构成现成的基础设施。四个组件是验收基线、执行边界、反馈信号、回退手段；四条原则是约束优先于指导、验证自动化、反馈快而结构化、回退可靠。还要防过程性错误：删库重建“修好”了故障，但数据没了，所以护栏要约束动作，不只是结果。
-
-### 4. 故障与错误恢复
-
-故障分四层：API 限流超时、工具幻觉调用与参数畸形、上下文溢出、控制流死循环和死亡螺旋。检测时先问值不值得重试：限流抖动可重试，参数和权限错误重试无意义。再检测无进展模式，比如对工具名加参数做指纹、连续失败计数、空闲看门狗。恢复分三级：静默重试、降级或接续、最后暴露给用户。工具错误不终止会话，而是作为结构化结果回到上下文让模型自行纠正；每条恢复路径都要有熔断，防止恢复逻辑变成新的问题。结论是：可靠性不取决于模型不犯错，而取决于每类错误都有检测、恢复和终止路径。
-
-### 5. 代码作为元能力
-
-代码是“能创造其他能力的能力”，书里给了六个方向：作为思考工具让解释器精确计算；作为业务规则约束，用数据库真值做最后校验；驱动多媒体生成，用 Slidev 做 PPT、Blender 做视频，配合提议者-审核者互相检查；作为系统适配器连接没有 SDK 的系统；生成界面，输出声明式界面清单或动态表单；以及 Agent 自举，用代码修复和创建同类 Agent，最好基于高质量范例修改而不是从零写。
-
-### 6. 评估：对象、环境与数据集
-
-第 6 章强调，评估对象是模型加 Harness 的组合，要区分模型能力不足和 Harness 设计缺陷，可以固定 Harness 换模型，也可以做消融。评估环境有五个要素：数据集、环境状态、工具接口、评分标准、执行协议；工具调用型按可执行标准验证，人机交互型以 τ-bench 为代表，核心是渐进式信息透露，让 Agent 主动澄清需求。数据集要在明确与开放、真实与可控、多样与系统、成本与覆盖之间取舍，还要防数据泄漏——评估题进了训练集，测的就是记忆力而不是能力。难度分层有诊断价值。
-
-### 7. 指标与 LLM-as-a-Judge
-
-过程指标看行动合法率、工具正确率、路径效率、成本和延迟；结果指标最容易混的是 Pass@k（能不能做到）、Pass^k（稳不稳定）和 Best@k（质量上限），回归测试用 Pass^k。开放式任务用 LLM-as-a-Judge，按 Rubric 打分：基于专家知识、全面覆盖、分权重并设一票否决、每项可验证；幻觉应设为否决项。评判模型有长度偏差和同源偏见，对策是控制长度、定期审计，并用不同模型家族的评委交叉判断。
-
-### 8. 选型、成本与统计显著性
-
-选型要看延迟、成本、稳定性和预算曲线。成本是累加的，历史每轮重发，工具返回还会重复计费。八轮任务实测：稳定前缀省 28.3%，压缩历史省 17.5%，两者同开只省 30%，因为压缩也缩短了可命中的缓存前缀，所以优化要组合实测、不能相加。分数差异还要看显著性：一百题、70% 成功率的标准误约 4.6%，所以“73% 对 70%”在噪声内；配对分析比两个成功率相减更灵敏，同时验证多个假设还要考虑多重比较。
-
-### 9. 可观测性与从报告到改进
-
-一次任务是一条 Trace，每次模型或工具调用是一个 span，标准是 OpenTelemetry 和 OpenInference。追踪数据最有价值的去向是回流成评估资产，把生产失败案例脱敏后变成回归用例。AndroidWorld 的案例演示了闭环：加提示没用，换更完整的界面元素树把成功率从 25% 提到 100%，但 token 翻倍，再删无意义节点后保持成功率、token 减半。结论是提示补不回没看到的信息，输入不是越多越好，一轮小证据只能支持同规模的下一步。
-
-### 10. 发展史：从符号主义到现代 Agent
-
-《Hello-Agents》第 2 章把历史串成一条“问题驱动”的线。符号主义相信智能就是符号操作，专家系统用 IF-THEN 规则，MYCIN 用约六百条规则诊断血液感染，SHRDLU 首次把语言、记忆、规划和行动集成在一起。但它遇到知识获取瓶颈、常识缺失、框架问题和脆弱性；ELIZA 用“正则到模板”的表制造了“懂你”的错觉，却不懂语义、没有状态、规则一多就组合爆炸。
-
-明斯基的心智社会提出另一种思路：智能来自大量简单无心单元的协作和涌现。之后联结主义用神经网络让 Agent 学会感知，强化学习让它学会决策，预训练则把世界知识和推理压进权重，还带来了上下文学习和思维链等涌现能力。现代 Agent 的循环——感知、思考、行动、观察——正是三条线索的融合：符号主义留下规则约束，联结主义贡献大模型，行为主义演化成强化学习与后训练。
-
-总体来说，这一课让我看到同一个程序可以分三层来看。作为 ReAct 循环，它和第一课的思路一致；作为工程系统，重试、反馈、沙箱和日志对应书里的故障恢复与 Harness；作为被评估的对象，它还需要数据集、指标和可观测性，才能证明自己真的变好。下一步最值得做的，是给它加上写文件和执行代码的工具，同时用一个小评估集和 Pass^k 来测，而不是只靠打印结果判断对错。# OpenGL-Backrooms-Project
+| 要求                                                         | 实现                                                         | 结果 |
+| ------------------------------------------------------------ | ------------------------------------------------------------ | ---- |
+| 3.1-1　仅用 C++ 版 OpenGL；禁止引擎、渲染框架、模型/场景加载库 | 只链接 glad、glfw3 与 GLM，无引擎、无 assimp 之类的加载库。  | 通过 |
+| 3.1-2　着色器必须是独立 .vert/.frag 文件，运行时读盘编译     | 3 对共 6 个文件：vertex/fragment、minimap、vhs；由 Shader 类启动时读取，无内联 GLSL。 | 通过 |
+| 3.1-3　几何全部代码生成；禁止外部图片/模型/贴图/音频；纹理算法生成 | 墙、地、顶、灯具、生物全部由顶点数据拼出；墙纸/地毯/吸音板纹理由 fbm、值噪声、哈希、条纹与网格实时计算；工程内无任何图片或音频资源。 | 通过 |
+| 3.2-1　随机布局；上下坡与平地；≥6 条走廊；多转角；≥1 个分支；连通可走；不掉地、不顶穿、不进几何体 | 随机种子 + DFS 完美迷宫（必然连通）+ 环路 + 3 个开阔房间；实测约 320 条通道、大量转角与死路；解析高度场保证坡地与平地；视点固定为“地面 + 1.62 m”，四周由外墙封闭。 | 通过 |
+| 3.2-2　第一人称相机，WASD 移动                               | 第一人称，WASD 平面移动，Shift 加速，鼠标转视角，滚轮变焦。  | 通过 |
+| 3.2-3　碰撞或边界约束，不能穿墙、不能穿模                    | 半径 0.30 m 的圆与全部墙体/道具 AABB 做推出，迭代 3 次，并对世界范围硬性钳制。 | 通过 |
+| 3.2-4　场景中有雾（线性或指数雾）                            | 指数平方雾，密度 0.055，与清屏色一致。                       | 通过 |
+| 3.3-1　≥2 个来源明确的点/面光源，与荧光灯位置对应，按距离衰减 | 19 处灯位（含出生点与生物头顶各一盏），约 16 盏正常发光；光源即灯管位置，窗口化衰减，9.5 m 截止。 | 通过 |
+| 3.3-2　窗口或标题栏显示 FPS 与相机坐标，周期刷新             | 标题栏显示 FPS 与 (x, y, z)，每 0.25 s 刷新。                | 通过 |
+| 3.3-3　窗口右上角显示俯视小地图                              | 右上角正交投影小地图：墙线、灯位、玩家箭头；在 VHS 后期之后绘制，不受滤镜影响。 | 通过 |
+| 3.4-1　禁止突然全屏强闪、血腥或肢体、其他违禁与强恐          | 灯只做 0.90～1.00 的缓慢呼吸与长周期压暗，无频闪；VHS 划痕是极细单行亮线且概率极低；无血腥、肢体或跳脸。 | 通过 |
+| 四、低恐　基本要求之外增加低恐元素并说明设计意图             | 共十项：病态黄、无限重复、潮湿霉变、头顶不安、不可靠的灯、雾、黄色生物、身体在场、录像带框架、空间节奏；设计意图见第四节。 | 通过 |
